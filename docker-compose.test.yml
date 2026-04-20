@@ -1,0 +1,58 @@
+services:
+  phpunit:
+    image: php:8.3-cli
+    volumes:
+      - ${PWD}:/app
+    working_dir: /app
+    environment:
+      - COMPOSER_ALLOW_SUPERUSER=1
+      - DRUPAL_VERSION=^10.3
+      - PHPUNIT_OPTS=--testdox
+    command: >
+      bash -c "
+        # 1. Install system dependencies
+        apt-get update && apt-get install -y git unzip libzip-dev jq &&
+        (docker-php-ext-install zip || echo 'Zip already installed') &&
+        curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer &&
+        
+        # 2. Extract and Validate Module Name
+        if [ ! -f /app/composer.json ]; then
+            echo '❌ Error: No composer.json found at /app.'
+            exit 1
+        fi
+
+        MODULE_NAME=$$(jq -r '.name // empty' /app/composer.json)
+        
+        if [ -z \"$$MODULE_NAME\" ]; then
+            echo '❌ Error: Could not find \"name\" key in /app/composer.json'
+            exit 1
+        fi
+
+        SHORT_NAME=$$(echo $$MODULE_NAME | cut -d'/' -f2)
+        echo \"🚀 Detected Module: $$MODULE_NAME ($$SHORT_NAME)\"
+
+        # 3. Setup temporary Drupal environment
+        rm -rf /tmp/test-project &&
+        composer create-project drupal/recommended-project:$$DRUPAL_VERSION /tmp/test-project --no-interaction --ignore-platform-reqs &&
+        cd /tmp/test-project &&
+        
+        # 4. Configure local repository linkage
+        composer config minimum-stability dev &&
+        composer config prefer-stable true &&
+        composer config repositories.local path /app &&
+        
+        # 5. Install module and dev dependencies
+        echo \"📦 Installing $$MODULE_NAME and core-dev...\"
+        composer require drupal/core-dev:$$DRUPAL_VERSION \"$$MODULE_NAME:*\" --no-interaction --ignore-platform-reqs &&
+        
+        # 6. Run tests
+        echo \"🏃 Running tests for $$MODULE_NAME...\"
+        if [ -d \"web/modules/contrib/$$SHORT_NAME/tests/src/Unit\" ]; then
+          vendor/bin/phpunit $$PHPUNIT_OPTS -c web/core web/modules/contrib/$$SHORT_NAME/tests/src/Unit
+        elif [ -d \"web/modules/contrib/$$SHORT_NAME/tests/src/Kernel\" ]; then
+          vendor/bin/phpunit $$PHPUNIT_OPTS -c web/core web/modules/contrib/$$SHORT_NAME/tests/src/Kernel
+        else
+          echo \"⚠️ No standard Unit or Kernel tests found. Running all tests for $$SHORT_NAME...\"
+          vendor/bin/phpunit $$PHPUNIT_OPTS -c web/core web/modules/contrib/$$SHORT_NAME
+        fi
+      "
