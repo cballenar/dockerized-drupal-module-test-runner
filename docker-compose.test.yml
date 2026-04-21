@@ -21,9 +21,10 @@ services:
     command: >
       bash -c "
         # 1. Install system dependencies
-        echo \"🛠️  Installing system dependencies (including Chromium for JS tests)...\"
-        apt-get update && apt-get install -y git unzip libzip-dev jq libsqlite3-dev zlib1g-dev chromium chromium-driver > /dev/null 2>&1 &&
-        docker-php-ext-install zip > /dev/null 2>&1 &&
+        echo \"🛠️  Installing system dependencies (including Chromium and GD)...\"
+        apt-get update && apt-get install -y git unzip libzip-dev jq libsqlite3-dev zlib1g-dev chromium chromium-driver libpng-dev libjpeg-dev libfreetype6-dev > /dev/null 2>&1 &&
+        docker-php-ext-configure gd --with-freetype --with-jpeg > /dev/null 2>&1 &&
+        docker-php-ext-install zip gd > /dev/null 2>&1 &&
         curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer > /dev/null 2>&1 &&
         
         # 2. Extract and Validate Module Name
