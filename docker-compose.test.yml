@@ -15,12 +15,14 @@ services:
       - RUN_PHPSTAN=true
       - RUN_COMPOSER_VALIDATE=true
       - SIMPLETEST_DB=sqlite://localhost//tmp/test.sqlite
+      - SIMPLETEST_BASE_URL=http://127.0.0.1:8888
       - BROWSERTEST_OUTPUT_DIRECTORY=/tmp/browser_output
+      - MINK_DRIVER_ARGS_WEBDRIVER=["chrome", {"browserName":"chrome","goog:chromeOptions":{"args":["--disable-gpu","--headless","--no-sandbox","--disable-dev-shm-usage"]}}, "http://127.0.0.1:4444"]
     command: >
       bash -c "
         # 1. Install system dependencies
-        echo \"🛠️  Installing system dependencies...\"
-        apt-get update && apt-get install -y git unzip libzip-dev jq libsqlite3-dev zlib1g-dev &&
+        echo \"🛠️  Installing system dependencies (including Chromium for JS tests)...\"
+        apt-get update && apt-get install -y git unzip libzip-dev jq libsqlite3-dev zlib1g-dev chromium chromium-driver > /dev/null 2>&1 &&
         docker-php-ext-install zip > /dev/null 2>&1 &&
         curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer > /dev/null 2>&1 &&
         
@@ -52,41 +54,41 @@ services:
         composer config repositories.local path /app &&
         
         # 5. Install module and dev dependencies
-        echo \"📦 Installing module and dev dependencies (this may take a minute)...\"
+        echo \"📦 Installing module and dev dependencies...\"
         composer require drupal/core-dev:$$DRUPAL_VERSION \"$$MODULE_NAME:*\" --no-interaction --ignore-platform-reqs --quiet &&
         
         # 6. Initialize Success Flag and Directories
         EXIT_CODE=0
         mkdir -p $$BROWSERTEST_OUTPUT_DIRECTORY
 
-        # 7. Composer Validate
+        # 7. Start Services for Functional / JS Tests
+        echo \"🌐 Starting background services (Web Server & Chromedriver)...\"
+        php -S 127.0.0.1:8888 -t web > /dev/null 2>&1 &
+        chromedriver --port=4444 --whitelisted-ips=127.0.0.1 > /dev/null 2>&1 &
+        sleep 2 # Give services a moment to start
+
+        # 8. Composer Validate
         if [ \"$$RUN_COMPOSER_VALIDATE\" = \"true\" ]; then
           echo \"🔎 Validating composer.json...\"
           composer validate --working-dir=web/modules/contrib/$$SHORT_NAME --no-interaction || EXIT_CODE=1
         fi
 
-        # 8. PHPCS
+        # 9. PHPCS
         if [ \"$$RUN_PHPCS\" = \"true\" ]; then
-          echo \"🧹 Running PHPCS ($$PHPCS_STANDARD)...\"
+          echo \"扫 Running PHPCS ($$PHPCS_STANDARD)...\"
           vendor/bin/phpcs --standard=$$PHPCS_STANDARD web/modules/contrib/$$SHORT_NAME || EXIT_CODE=1
         fi
 
-        # 9. PHPStan
+        # 10. PHPStan
         if [ \"$$RUN_PHPSTAN\" = \"true\" ]; then
           echo \"🧪 Running PHPStan (level $$PHPSTAN_LEVEL)...\"
-          # Note: We run from the Drupal root so mglaman/phpstan-drupal can find the Drupal installation.
           vendor/bin/phpstan analyze web/modules/contrib/$$SHORT_NAME --level $$PHPSTAN_LEVEL --memory-limit=256M || EXIT_CODE=1
         fi
 
-        # 10. PHPUnit
+        # 11. PHPUnit
         if [ \"$$RUN_PHPUNIT\" = \"true\" ]; then
-          echo \"🏃 Running PHPUnit tests...\"
-          if [ -d \"web/modules/contrib/$$SHORT_NAME/tests/src/Unit\" ] || [ -d \"web/modules/contrib/$$SHORT_NAME/tests/src/Kernel\" ]; then
-            vendor/bin/phpunit $$PHPUNIT_OPTS -c web/core web/modules/contrib/$$SHORT_NAME || EXIT_CODE=1
-          else
-            echo \"⚠️  No standard Unit or Kernel tests found. Skipping specific suite execution.\"
-            vendor/bin/phpunit $$PHPUNIT_OPTS -c web/core web/modules/contrib/$$SHORT_NAME || EXIT_CODE=1
-          fi
+          echo \"🏃 Running PHPUnit tests (Unit, Kernel, Functional, and JS)...\"
+          vendor/bin/phpunit $$PHPUNIT_OPTS -c web/core web/modules/contrib/$$SHORT_NAME || EXIT_CODE=1
         fi
 
         if [ $$EXIT_CODE -eq 0 ]; then
@@ -95,5 +97,7 @@ services:
           echo \"❌ Some checks failed.\"
         fi
 
+        # Cleanup background processes
+        kill $$(jobs -p) > /dev/null 2>&1
         exit $$EXIT_CODE
       "
