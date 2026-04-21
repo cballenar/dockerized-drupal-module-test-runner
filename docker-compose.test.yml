@@ -1,5 +1,5 @@
 services:
-  phpunit:
+  test-runner:
     image: php:8.3-cli
     volumes:
       - ${PWD}:/app
@@ -8,23 +8,32 @@ services:
       - COMPOSER_ALLOW_SUPERUSER=1
       - DRUPAL_VERSION=^10.3
       - PHPUNIT_OPTS=--testdox
+      - PHPCS_STANDARD=Drupal,DrupalPractice
+      - PHPSTAN_LEVEL=1
+      - RUN_PHPUNIT=true
+      - RUN_PHPCS=true
+      - RUN_PHPSTAN=true
+      - RUN_COMPOSER_VALIDATE=true
+      - SIMPLETEST_DB=sqlite://localhost//tmp/test.sqlite
+      - BROWSERTEST_OUTPUT_DIRECTORY=/tmp/browser_output
     command: >
       bash -c "
         # 1. Install system dependencies
-        apt-get update && apt-get install -y git unzip libzip-dev jq &&
-        (docker-php-ext-install zip || echo 'Zip already installed') &&
-        curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer &&
+        echo \"🛠️  Installing system dependencies...\"
+        apt-get update && apt-get install -y git unzip libzip-dev jq libsqlite3-dev zlib1g-dev &&
+        docker-php-ext-install zip > /dev/null 2>&1 &&
+        curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer > /dev/null 2>&1 &&
         
         # 2. Extract and Validate Module Name
         if [ ! -f /app/composer.json ]; then
-            echo '❌ Error: No composer.json found at /app.'
+            echo \"❌ Error: No composer.json found at /app.\"
             exit 1
         fi
 
         MODULE_NAME=$$(jq -r '.name // empty' /app/composer.json)
         
         if [ -z \"$$MODULE_NAME\" ]; then
-            echo '❌ Error: Could not find \"name\" key in /app/composer.json'
+            echo \"❌ Error: Could not find 'name' key in /app/composer.json\"
             exit 1
         fi
 
@@ -32,8 +41,9 @@ services:
         echo \"🚀 Detected Module: $$MODULE_NAME ($$SHORT_NAME)\"
 
         # 3. Setup temporary Drupal environment
+        echo \"🏗️  Setting up temporary Drupal project...\"
         rm -rf /tmp/test-project &&
-        composer create-project drupal/recommended-project:$$DRUPAL_VERSION /tmp/test-project --no-interaction --ignore-platform-reqs &&
+        composer create-project drupal/recommended-project:$$DRUPAL_VERSION /tmp/test-project --no-interaction --ignore-platform-reqs --quiet &&
         cd /tmp/test-project &&
         
         # 4. Configure local repository linkage
@@ -42,17 +52,48 @@ services:
         composer config repositories.local path /app &&
         
         # 5. Install module and dev dependencies
-        echo \"📦 Installing $$MODULE_NAME and core-dev...\"
-        composer require drupal/core-dev:$$DRUPAL_VERSION \"$$MODULE_NAME:*\" --no-interaction --ignore-platform-reqs &&
+        echo \"📦 Installing module and dev dependencies (this may take a minute)...\"
+        composer require drupal/core-dev:$$DRUPAL_VERSION \"$$MODULE_NAME:*\" --no-interaction --ignore-platform-reqs --quiet &&
         
-        # 6. Run tests
-        echo \"🏃 Running tests for $$MODULE_NAME...\"
-        if [ -d \"web/modules/contrib/$$SHORT_NAME/tests/src/Unit\" ]; then
-          vendor/bin/phpunit $$PHPUNIT_OPTS -c web/core web/modules/contrib/$$SHORT_NAME/tests/src/Unit
-        elif [ -d \"web/modules/contrib/$$SHORT_NAME/tests/src/Kernel\" ]; then
-          vendor/bin/phpunit $$PHPUNIT_OPTS -c web/core web/modules/contrib/$$SHORT_NAME/tests/src/Kernel
-        else
-          echo \"⚠️ No standard Unit or Kernel tests found. Running all tests for $$SHORT_NAME...\"
-          vendor/bin/phpunit $$PHPUNIT_OPTS -c web/core web/modules/contrib/$$SHORT_NAME
+        # 6. Initialize Success Flag and Directories
+        EXIT_CODE=0
+        mkdir -p $$BROWSERTEST_OUTPUT_DIRECTORY
+
+        # 7. Composer Validate
+        if [ \"$$RUN_COMPOSER_VALIDATE\" = \"true\" ]; then
+          echo \"🔎 Validating composer.json...\"
+          composer validate --working-dir=web/modules/contrib/$$SHORT_NAME --no-interaction || EXIT_CODE=1
         fi
+
+        # 8. PHPCS
+        if [ \"$$RUN_PHPCS\" = \"true\" ]; then
+          echo \"🧹 Running PHPCS ($$PHPCS_STANDARD)...\"
+          vendor/bin/phpcs --standard=$$PHPCS_STANDARD web/modules/contrib/$$SHORT_NAME || EXIT_CODE=1
+        fi
+
+        # 9. PHPStan
+        if [ \"$$RUN_PHPSTAN\" = \"true\" ]; then
+          echo \"🧪 Running PHPStan (level $$PHPSTAN_LEVEL)...\"
+          # Note: We run from the Drupal root so mglaman/phpstan-drupal can find the Drupal installation.
+          vendor/bin/phpstan analyze web/modules/contrib/$$SHORT_NAME --level $$PHPSTAN_LEVEL --memory-limit=256M || EXIT_CODE=1
+        fi
+
+        # 10. PHPUnit
+        if [ \"$$RUN_PHPUNIT\" = \"true\" ]; then
+          echo \"🏃 Running PHPUnit tests...\"
+          if [ -d \"web/modules/contrib/$$SHORT_NAME/tests/src/Unit\" ] || [ -d \"web/modules/contrib/$$SHORT_NAME/tests/src/Kernel\" ]; then
+            vendor/bin/phpunit $$PHPUNIT_OPTS -c web/core web/modules/contrib/$$SHORT_NAME || EXIT_CODE=1
+          else
+            echo \"⚠️  No standard Unit or Kernel tests found. Skipping specific suite execution.\"
+            vendor/bin/phpunit $$PHPUNIT_OPTS -c web/core web/modules/contrib/$$SHORT_NAME || EXIT_CODE=1
+          fi
+        fi
+
+        if [ $$EXIT_CODE -eq 0 ]; then
+          echo \"✅ All checks passed!\"
+        else
+          echo \"❌ Some checks failed.\"
+        fi
+
+        exit $$EXIT_CODE
       "
