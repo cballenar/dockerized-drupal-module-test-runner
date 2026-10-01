@@ -6,7 +6,7 @@ services:
     working_dir: /app
     environment:
       - COMPOSER_ALLOW_SUPERUSER=1
-      - DRUPAL_VERSION=^10.3
+      - DRUPAL_VERSION=^11.0
       - PHPUNIT_OPTS=--testdox
       - PHPCS_STANDARD=Drupal,DrupalPractice
       - PHPSTAN_LEVEL=1
